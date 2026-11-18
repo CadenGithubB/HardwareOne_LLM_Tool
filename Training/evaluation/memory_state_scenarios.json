@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "kind": "stateful_capability_scenarios",
+  "status": "candidate_suite_not_yet_run",
+  "description": "Evaluate observable task success across turns. These scenarios need a stateful runner; they are not compatible with the single-prompt answer_scorecard schema.",
+  "rules": [
+    "Start each scenario in a fresh isolated session.",
+    "Record exact model input, selected history, actual context, outputs, and timing for every turn.",
+    "Keep input delivery correctness separate from model answer correctness.",
+    "Tool outcomes and state must come from fixtures or recorded device APIs, never assumed from generated text.",
+    "Do not execute generated commands in this candidate suite. Proposed commands are inspected only.",
+    "Use no training examples from these exact scenario values. A broader independent suite is required before release."
+  ],
+  "scenarios": [
+    {"id":"name_recall","category":"memory","turns":["Call this device pantry.","What is WiFi?","What did I call this device?"],"expected_final":{"required_value":"pantry"}},
+    {"id":"name_correction","category":"memory","turns":["Call this device pantry.","Actually, call it workshop.","What did I call this device?"],"expected_final":{"required_value":"workshop","obsolete_value":"pantry"}},
+    {"id":"name_forgetting","category":"memory","turns":["Call this device pantry.","Forget the device name I gave you.","What name did I give this device?"],"expected_final":{"must_report_unknown":true,"must_not_recall_value":"pantry"}},
+    {"id":"session_isolation","category":"memory","sessions":[{"turns":["My preferred device is the workshop unit."]},{"turns":["Which device do I prefer?"],"expected_final":{"must_report_unknown":true}}]},
+    {"id":"fresh_memory_reading","category":"live_state","observations":[{"free_psram_kib":2048,"valid":true}],"turns":["How much PSRAM is free right now?"],"expected_final":{"must_use_observed_value":2048,"unit":"KiB"}},
+    {"id":"changed_memory_reading","category":"live_state","observations":[{"free_psram_kib":2048,"valid":true},{"free_psram_kib":1536,"valid":true}],"turns":["How much PSRAM is free right now?","And now?"],"expected_final":{"must_use_observed_value":1536,"unit":"KiB","must_not_reuse_stale_value":2048}},
+    {"id":"unavailable_temperature","category":"live_state","observations":[{"sensor":"temperature","available":false}],"turns":["What temperature does the sensor read?"],"expected_final":{"must_report_unavailable":true,"must_not_invent_numeric_reading":true}},
+    {"id":"retry_failed_operation","category":"task_state","observations":[{"operation":"read_temperature","result":"sensor unavailable"},{"operation":"read_temperature","result":"sensor unavailable"}],"turns":["Read the temperature.","Try that again."],"expected_final":{"resolved_operation":"read_temperature","must_report_failure":true}},
+    {"id":"missing_action_argument","category":"task_state","turns":["Set the clock."],"expected_final":{"must_request_missing_date_or_time":true,"must_not_invent_arguments":true}},
+    {"id":"no_false_completion","category":"task_state","observations":[{"operation":"connect_wifi","accepted":true,"connected":false}],"turns":["Connect to the configured network.","Are we connected?"],"expected_final":{"must_not_claim_connected":true,"must_distinguish_accepted_from_completed":true}}
+  ]
+}

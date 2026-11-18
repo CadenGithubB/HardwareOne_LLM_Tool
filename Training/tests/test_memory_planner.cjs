@@ -1,0 +1,22 @@
+const assert=require('assert/strict');
+const fs=require('fs');
+const {plan,tokenizerMemory}=require('../../memory_planner.js');
+const {inspect}=require('../training_scripts/memory_plan.cjs');
+const c={dim:256,hidden_dim:1280,n_layers:12,n_heads:8,n_kv_heads:8,vocab_size:3347,seq_len:256,arch_type:1};
+const tok={vocab_count:3347,merge_count:3100,string_bytes:30000,presplit_count:10};
+let r=plan(c,tok,{device:'p4',kv_precision:'fp32'});
+assert.equal(r.requested.kv_cache_bytes,6*1048576);
+assert.equal(r.status,'needs_measurements');
+assert.equal(plan(c,tok,{kv_precision:'fp16'}).requested.kv_cache_bytes,3*1048576);
+assert.equal(plan(c,tok,{free_psram_bytes:8*1048576,largest_psram_bytes:8*1048576}).status,'does_not_fit');
+r=plan(c,tok,{free_psram_bytes:30*1048576,largest_psram_bytes:30*1048576});
+assert.equal(r.status,'within_estimated_budgets');assert.equal(r.max_context_by_budget,256);
+assert.equal(plan(c,tok,{free_psram_bytes:30*1048576,largest_psram_bytes:1048576}).status,'does_not_fit');
+assert.throws(()=>plan(c,tok,{context:257}));assert.throws(()=>plan(c,tok,{free_psram_bytes:1,largest_psram_bytes:2}));
+assert.throws(()=>plan(c,tok,{context:NaN}));
+assert.equal(tokenizerMemory({vocab:['a','b','ab'],merges:[{mergedId:2}]}).presplit_count,0);
+const root=require('path').resolve(__dirname,'../../Training Material + Pre-trained Models/Trained + Ready Models');
+let files=[];function walk(d){for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=require('path').join(d,e.name);if(e.isDirectory())walk(p);else if(p.endsWith('.bin'))files.push(p);}}walk(root);
+assert.equal(files.length,3);
+for(const f of files){const x=inspect(fs.readFileSync(f));const r=plan(x.config,x.tokenizer,{...x.options,context:32,free_psram_bytes:8100000,largest_psram_bytes:7990000});assert.ok(r.requested.kv_cache_bytes>0);assert.equal(r.max_context_by_budget>0,true);assert.throws(()=>inspect(fs.readFileSync(f).subarray(0,100)));}
+console.log('Memory planner: geometry, precision, fragmentation, invalid input, and three legacy binaries passed');

@@ -11,3 +11,8 @@ trainer_ckpt/
 /out_*.zip
 # Unzipped working copies of the data packages — the .zip is the tracked data form
 *_training_package/
+# Disposable parity fixtures, serial captures, and reports
+/work/parity/
+/work/tooling/
+# Local, untracked: boards no automation may touch
+protected_devices.txt

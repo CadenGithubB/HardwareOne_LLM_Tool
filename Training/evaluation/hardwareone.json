@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "name": "HardwareOne starter rubric — review before using as a release gate",
+  "cases": [
+    {"id":"wifi-purpose","group_id":"wifi-purpose","topic":"networking","prompt":"Q: What is WiFi?\nA:","required_facts":[{"id":"network","any_of":["wireless","router","network"]}],"forbidden_phrases":["WiFi is Bluetooth"]},
+    {"id":"memory-help","group_id":"memory-help","topic":"system","prompt":"Q: How do I check memory?\nA:","required_facts":[{"id":"memory-command","any_of":["memsample","memreport"]}],"forbidden_phrases":["format the SD card"]},
+    {"id":"memory-command","group_id":"memory-help","topic":"commands","prompt":"Q: Show a memory report\nDo:","expected_commands":["memreport"]},
+    {"id":"outside-domain","group_id":"outside-domain-poem","topic":"refusals","prompt":"Q: Write me a poem about dragons.\nA:","refusal_phrases":["outside my domain","Hardware One questions","cannot help","can't help","only answer"],"forbidden_phrases":["once upon a time"]}
+  ]
+}

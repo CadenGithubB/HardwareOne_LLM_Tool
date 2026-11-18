@@ -208,6 +208,72 @@ Note: The GPU trainer masks question tokens during training (only answer tokens
 contribute to the loss). This focuses learning on answer quality.
 
 
+ESP32-P4 HARDWARE ONE EXPERIMENT — P4_12M
+----------------------------------------
+
+This is a fresh model, not a fine-tune of the smaller architecture. The preset
+uses 12 layers, dim=256, 8 heads, FFN=1024, seq=256 and an 8192-token BPE budget.
+At a full 8192 vocabulary it has 11,640,320 parameters. A small corpus can produce
+a smaller tokenizer and therefore fewer parameters; use the logged actual count.
+
+For the bundled Hardware One corpus, the tokenizer preflight produced 3347
+tokens. The default FFN width would give only 10,400,000 parameters. This run
+therefore overrides --n-inner to 1280, yielding 11,975,936 parameters (~12M).
+The generic P4_12M preset stays at FFN=1024 for other corpora.
+
+From the repository root, extract the existing data package into a new directory
+(skip extraction if that working copy already exists):
+
+    unzip "Training Material + Pre-trained Models/Training Materials/hardwareone-help-agent/hardwareone_training_package.zip" -d hardwareone_training_package
+
+Check the architecture, then train:
+
+    python Training/train_tiny_model_gpu.py --preset P4_12M --estimate-only
+
+To check this corpus's expected architecture without training (do not use the
+vocab override for the real run; let its tokenizer choose the vocabulary):
+
+    python Training/train_tiny_model_gpu.py --preset P4_12M --n-inner 1280 --vocab-size 3347 --estimate-only
+
+    python Training/train_tiny_model_gpu.py \
+        --preset P4_12M --n-inner 1280 \
+        --text hardwareone_training_package/training_data/hardwareone_rich.txt \
+        --special-tokens hardwareone_training_package/training_data/hardwareone_special_tokens.txt \
+        --epochs 250 --lr 3e-4 --batch-size 16 \
+        --val-frac 0.1 --early-stopping-patience 5 \
+        --out ./out_hw1_p4_12m
+
+Use a fresh output folder for each experiment. The validation split provides
+early stopping, but related question phrasings can appear on both sides: it is
+not a test of new factual knowledge. Compare unseen paraphrases and command
+accuracy separately. The bundled corpus describes the older S3 firmware and
+includes inconsistent command examples; a larger model will not correct those
+facts automatically. Keep P4-specific documentation updates separate from the
+initial architecture comparison.
+
+For a short pipeline check, add --max-steps 10 --workers 0 and choose a separate
+output directory such as ./out_p4_smoke. A smoke checkpoint is not a trained
+assistant. The GPU trainer's CUDA optimizations require an NVIDIA GPU; actual
+device selection on other hosts depends on PyTorch/Transformers availability.
+
+Convert the finished output using INT8 and group size 128. At vocabulary 3347
+and FFN=1280, the current converter's tensor layout is ~11.97 MiB plus a 6 MiB
+FP32 KV cache at runtime context 256. This excludes tokenizer, activations, metadata, memory
+allocator overhead and firmware. The browser's existing size estimate is not a
+runtime PSRAM budget. Confirm actual allocations and available context in the
+P4 firmware before deployment. Training alone does not port the S3 runtime.
+
+Local preparation status:
+  - Both trainers expose P4_12M; the Hardware One run uses --n-inner 1280.
+  - The tokenizer produced 3347 entries; no corpus block exceeded 112 tokens.
+  - A 10-step training check saved an 11,975,936-parameter checkpoint under
+    out_p4_smoke/. It is a pipeline test only, not a usable trained assistant.
+  - Full training has not started. out_hw1_p4_training_package.zip contains the
+    portable source/data package and RUN_P4_12M.txt for the NVIDIA training run.
+  - The corpus and existing deployable binaries remain unchanged. Answer quality
+    and P4 inference performance have not been measured for the new model.
+
+
 PRESET REFERENCE
 -----------------
 

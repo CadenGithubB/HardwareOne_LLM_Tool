@@ -178,9 +178,51 @@ See the [catalog README](Training%20Material%20%2B%20Pre-trained%20Models/Traini
 | HW1HelpAgent | 4K | 22 | 128 | 768 | ~7.5 MB | Proven fallback, wide FFN |
 | HW1HelpAgent192 | 4K | 12 | 192 | 768 | ~7.5 MB | Wider per-layer but shallower |
 
-All presets target 8MB PSRAM on ESP32-S3. See `training/INSTRUCTIONS.txt` for the full preset list.
+The presets above target 8MB PSRAM on ESP32-S3. See `Training/INSTRUCTIONS.txt` for the full preset list.
+
+### ESP32-P4: P4_12M
+
+`P4_12M` is a new training configuration for a 32 MiB PSRAM device: 12 layers,
+256-wide embeddings, 8 attention heads, FFN width 1024, 256-token context, and an
+8192-token vocabulary target. Both trainers accept `--preset P4_12M`. The P4
+inference firmware still needs to be ported and benchmarked separately.
+
+At the full vocabulary target, the architecture has 11,640,320 parameters,
+approximately 88% more than the shipped Hardware One help agent. The existing
+binary headers give the following comparison (parameter counts are calculated
+GPT-2 architecture equivalents, not measured answer-quality scores):
+
+| Model | Parameters | Vocabulary | Layers / width / FFN | Trained context |
+|---|---:|---:|---|---:|
+| HardwareOneHelpAgent.bin | ~6.20M | 3,282 | 16 / 192 / 512 | 128 |
+| KantoPokemonMasterv2.bin | ~6.16M | 3,072 | 16 / 192 / 512 | 128 |
+| PopCultureModelGeneral.bin | ~6.02M | 2,348 | 16 / 192 / 512 | 128 |
+| P4_12M target | ~11.64M | 8,192 target | 12 / 256 / 1024 | 256 |
+| Hardware One P4 run configuration | ~11.98M | 3,347 measured | 12 / 256 / 1280 | 256 |
+
+With INT8/group size 128 and tied input/output embeddings, the current converter
+would store about 11.64 MiB of model tensors at the full vocabulary target. A
+256-token FP32 KV cache adds 6 MiB. This **17.64 MiB subtotal excludes tokenizer,
+metadata, activations, allocator overhead, and firmware**. The actual vocabulary
+and parameter count depend on the corpus; a small corpus may not fill 8192 BPE
+tokens. More capacity and context do not establish higher accuracy or faster
+inference. See `Training/INSTRUCTIONS.txt` for the Hardware One training recipe.
+
+The bundled Hardware One corpus produces only 3347 vocabulary entries in the
+current tokenizer preflight. For this experiment, `--preset P4_12M --n-inner 1280`
+uses wider feed-forward layers to reach **11,975,936 parameters** without adding
+unused vocabulary rows. Its estimated model tensors plus FP32 KV cache occupy
+**17.97 MiB**, before the other allocations listed above. This is a training
+configuration and memory estimate; no improved answer quality has been measured.
 
 ---
+
+## Export Parity Checks
+
+Use [the parity checker](Training/PARITY_CHECKER.md) to compare a GPT-2 checkpoint
+against its exported LLM1 binary, diagnose omitted biases, and capture sampled
+token/logit comparisons from an explicitly identified test device. It preserves
+existing binaries and distinguishes desktop export checks from hardware results.
 
 ## Training Philosophy
 
@@ -259,3 +301,9 @@ MIT License — See LICENSE file for details.
 ---
 
 **Built for Hardware One — Local AI, No Cloud Required**
+
+### Training and device validation tools
+
+See [the tooling guide](Training/TOOLING_GUIDE.md) for memory planning, answer scorecards, grouped splits, repeated device benchmarks, INT8/FP16 reference comparison, run history, and reviewed training additions.
+
+See [the measured investigation findings](Training/INVESTIGATION_FINDINGS.md) for real XIAO latency and memory results, conversation-memory failures, training experiments, and prioritized improvements. The [initial research review](Training/PERFORMANCE_AND_USEFULNESS_REVIEW.md) retains the corpus/retrieval analysis.

@@ -1,0 +1,11 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
+const html=fs.readFileSync(require('path').join(__dirname,'../../index.html'),'utf8');
+const values={'group-select':'32','partition-input':'3804','ram-device':'s3','ram-context':'32','ram-kv':'fp32','ram-free':'','ram-largest':'','ram-internal':'','ram-internal-largest':'','ram-reserve':'0.4','ram-overhead':'64'};
+const els=Object.fromEntries(Object.entries(values).map(([k,v])=>[k,{value:v}]));
+for(const k of ['ram-estimate','size-estimate','group-size-dim-hint'])els[k]={};els['ram-tied']={checked:true};
+const ctx=vm.createContext({$:id=>els[id],state:{config:{dim:16,hidden_dim:32,n_layers:1,n_heads:2,n_kv_heads:2,vocab_size:128,seq_len:64,arch_type:1}},_readQuantType:()=>1,QUANT:{INT8:1},estimateSize:()=>1024,groupSizeExceedsDimInt8:()=>false,HWMemoryPlanner:require('../../memory_planner.js'),console:{log(){}}});
+vm.runInContext(html.slice(html.indexOf('function updateEstimate()'),html.indexOf('// ── GPT-2 matrix helpers')),ctx);
+vm.runInContext('updateEstimate()',ctx);assert.match(els['ram-estimate'].textContent,/needs measurements/);
+els['ram-free'].value='6';els['ram-largest'].value='5';vm.runInContext('updateEstimate()',ctx);assert.match(els['ram-estimate'].textContent,/KV cache:/);assert.doesNotMatch(els['ram-estimate'].textContent,/unavailable/);
+els['ram-context'].value='-1';vm.runInContext('updateEstimate()',ctx);assert.match(els['ram-estimate'].textContent,/unavailable/);
+console.log('Actual browser planner handler: unknown budget, measured budget, invalid input passed');

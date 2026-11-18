@@ -41,6 +41,11 @@ PRESET REFERENCE (ESP32-S3 8 MB PSRAM, INT8 + group_size=128):
   HW1HelpAgent          4K vocab, dim=128, 22 layers, FFN=768  ~7.5 MB
   HW1HelpAgent192       4K vocab, dim=192, 12 layers, FFN=768  ~7.6 MB
   HW1HelpAgent256       4K vocab, dim=256,  8 layers, FFN=768  ~7.8 MB
+
+ESP32-P4 32 MiB PSRAM target (runtime port pending):
+  P4_12M               8K vocab, dim=256, 12 layers, FFN=1024, context=256
+                       ~11.64M parameters at full vocab; INT8/group=128 tied
+                       weights ~11.64 MiB + 6 MiB FP32 KV cache before overhead.
 """
 
 from __future__ import annotations
@@ -114,6 +119,9 @@ PRESETS: dict[str, dict[str, int]] = {
     "HW1HelpAgent192_deep": {"vocab_size": 3072, "n_embd": 192, "n_layer": 16, "n_head": 6, "seq_len": 128, "n_inner": 512},
     # "HW1HelpAgent256": dim=256 / 8 layers / 8 heads / FFN=768 — wider representation for better topic separation.
     "HW1HelpAgent256": {"vocab_size": 4096, "n_embd": 256, "n_layer": 8, "n_head": 8, "seq_len": 128, "n_inner": 768},
+    # P4 32 MiB target, runtime port pending: ~11.64M parameters at full vocab.
+    # INT8/group=128 tied weights ~11.64 MiB + 6 MiB FP32 KV at ctx=256, before overhead.
+    "P4_12M": {"vocab_size": 8192, "n_embd": 256, "n_layer": 12, "n_head": 8, "seq_len": 256, "n_inner": 1024},
 }
 
 # argparse dest → CLI flag (for "only override if user did not pass this flag")
@@ -161,7 +169,7 @@ def parse_args() -> argparse.Namespace:
         "--preset",
         choices=sorted(PRESETS.keys()),
         default=None,
-        help="Architecture bundle (optional). CLI flags like --n-embd still override.",
+        help="Architecture bundle (optional); P4_12M targets 32 MiB PSRAM (runtime port pending). CLI flags like --n-embd still override.",
     )
     p.add_argument(
         "--estimate-only",
@@ -202,10 +210,11 @@ def parse_args() -> argparse.Namespace:
         help="Stop after N optimizer steps (overrides --epochs). Use for smoke runs, e.g. --max-steps 15",
     )
     p.add_argument("--val-frac", type=float, default=0.0, metavar="F",
-                   help="Hold out fraction F (e.g. 0.1) of blocks for eval + early stopping. "
+                   help="Hold out fraction F (e.g. 0.1) of fact groups for eval + early stopping. "
                         "0 = no eval (default; behaviour unchanged). When >0, --epochs becomes a "
                         "ceiling and training stops once eval loss stops improving — so each "
                         "dataset self-tunes its epoch count instead of inheriting a fixed default.")
+    p.add_argument("--split-groups", type=Path, help="JSON map of raw-row SHA256 to fact group; split before tokenization")
     p.add_argument("--early-stopping-patience", type=int, default=5, metavar="N",
                    help="With --val-frac>0, stop after N epochs with no eval-loss improvement (default 5).")
     p.add_argument("--batch-size", type=int, default=8)
@@ -255,11 +264,13 @@ def load_special_tokens(path: "Path | None") -> list[str]:
 
 def train_bpe_tokenizer(text_paths: list[Path], vocab_size: int, out_dir: Path,
                         extra_special_tokens: "list[str] | None" = None) -> "GPT2TokenizerFast":
-    from tokenizers import Tokenizer, models, pre_tokenizers, trainers
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
     from transformers import GPT2TokenizerFast
 
     tokenizer_core = Tokenizer(models.BPE(unk_token="<unk>"))
     tokenizer_core.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    # Decode byte-level space/newline markers back to text without changing token IDs.
+    tokenizer_core.decoder = decoders.ByteLevel()
     # Infrastructure tokens are always kept whole. Domain-specific tokens (e.g.
     # CLI commands or multi-word terms) come from --special-tokens, so the tool
     # is not tied to any one dataset.
@@ -606,6 +617,8 @@ def main() -> None:
 
     out_dir = args.out.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    from training_scripts.experiment_history import RunRecord
+    run_record = RunRecord(args, out_dir, __file__)
 
     try:
         import torch
@@ -643,6 +656,15 @@ def main() -> None:
         temp_files.append(chunk_path)
         text_paths = [chunk_path]
         ds_raw = hf_train
+
+    # Split raw facts first; fit a fresh tokenizer only on the training rows.
+    from training_scripts.grouped_split import prepare_training_split
+    input_text_paths = list(text_paths)
+    run_record.dataset(ds_raw['text'])
+    ds_raw, ds_eval_raw, split_train_path = prepare_training_split(args, ds_raw, out_dir)
+    if split_train_path:
+        text_paths = [split_train_path]
+        temp_files.append(split_train_path)
 
     print("Training BPE tokenizer…")
     extra_tokens = load_special_tokens(args.special_tokens)
@@ -855,11 +877,15 @@ def main() -> None:
     # stops at its own right point instead of inheriting a fixed epoch count.
     eval_ds = None
     train_ds = lm_ds
-    if args.val_frac and args.val_frac > 0:
-        split = lm_ds.train_test_split(test_size=args.val_frac, seed=args.seed)
-        train_ds, eval_ds = split["train"], split["test"]
-        print(f"Eval split: {len(train_ds):,} train / {len(eval_ds):,} eval blocks "
-              f"({args.val_frac:.0%} held out, seed={args.seed})")
+    if ds_eval_raw is not None:
+        eval_tok = ds_eval_raw.map((lambda examples: tokenizer(examples['text'], truncation=False, padding=False)) if args.text else tokenize,
+                                  batched=True, remove_columns=ds_eval_raw.column_names)
+        eval_ds = eval_tok.map((pack_qa_blocks if args.text else group_texts), batched=True, batch_size=10_000,
+                               remove_columns=eval_tok.column_names)
+        eval_ds = eval_ds.filter(lambda ex: len(ex['input_ids']) > 0)
+        if not len(eval_ds):
+            sys.exit('No validation blocks after packing; adjust context or grouped split.')
+        print(f'Packed grouped split: {len(train_ds)} train / {len(eval_ds)} validation blocks')
 
     # Compute warmup steps: ramp LR from ~0 over the first 6% of training
     _steps_per_epoch = max(1, len(train_ds) // args.batch_size)
@@ -974,8 +1000,8 @@ def main() -> None:
     # sitting next to the corpus) into the model folder verbatim so the
     # converter's drop-one-folder auto-load finds it, like domain_vocab.txt.
     _menu_src = args.menu
-    if _menu_src is None and text_paths:
-        _cand = text_paths[0].parent / "menu_manifest.json"
+    if _menu_src is None and input_text_paths:
+        _cand = input_text_paths[0].parent / "menu_manifest.json"
         _menu_src = _cand if _cand.exists() else None
     if _menu_src and Path(_menu_src).exists():
         import shutil as _shutil
@@ -994,6 +1020,8 @@ def main() -> None:
     if ckpt_dir.exists():
         shutil.rmtree(ckpt_dir, ignore_errors=True)
         print(f"Cleaned training checkpoints from {ckpt_dir} (deliverable folder is now converter-ready)")
+
+    run_record.finish(model.config, log_history)
 
     for p in temp_files:
         try:
